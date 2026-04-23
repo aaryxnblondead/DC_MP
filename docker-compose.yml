@@ -1,0 +1,91 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.3
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.3
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.3
+    container_name: kafka-init
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: booking-requests
+      KAFKA_PARTITIONS: 3
+      KAFKA_REPLICATION_FACTOR: 1
+    volumes:
+      - ./scripts:/scripts:ro
+    command: ["sh", "/scripts/create-kafka-topic.sh"]
+    restart: "no"
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: frontend
+    depends_on:
+      - kafka
+      - kafka-init
+      - state-init
+    ports:
+      - "8501:8501"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    volumes:
+      - ticket_state:/shared
+    restart: unless-stopped
+
+  consumer:
+    build:
+      context: ./consumer
+    depends_on:
+      - kafka
+      - kafka-init
+      - zookeeper
+      - state-init
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      ZOOKEEPER_HOSTS: zookeeper:2181
+      SHARED_STATE_FILE: /shared/tickets.json
+      KAFKA_GROUP_ID: ticket-consumers
+      KAFKA_TOPIC: booking-requests
+    volumes:
+      - ticket_state:/shared
+    restart: unless-stopped
+
+  # Initializes shared state storage for ticket status tracking.
+  state-init:
+    image: alpine:3.20
+    container_name: state-init
+    command: >
+      sh -c "mkdir -p /shared &&
+      if [ ! -f /shared/tickets.json ]; then
+        echo '{\"tickets\": {}, \"updated_at\": null}' > /shared/tickets.json;
+      fi"
+    volumes:
+      - ticket_state:/shared
+    restart: "no"
+
+volumes:
+  ticket_state:
